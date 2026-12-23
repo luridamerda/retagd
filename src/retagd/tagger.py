@@ -175,9 +175,13 @@ def _embed_cover(audio, cover: bytes) -> None:
         audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
 
 
+def _safe_filename(name: str) -> str:
+    return name.replace("/", "-")
+
+
 def _expected_name(tags: dict[str, str], suffix: str) -> str | None:
     if "TITLE" in tags and "TRACKNUMBER" in tags:
-        return f"{int(tags['TRACKNUMBER']):02d} - {tags['TITLE']}{suffix}"
+        return f"{int(tags['TRACKNUMBER']):02d} - {_safe_filename(tags['TITLE'])}{suffix}"
     return None
 
 
@@ -243,7 +247,7 @@ def tag_file(
 
     if rename and "TITLE" in tags and "TRACKNUMBER" in tags:
         track_num = int(tags["TRACKNUMBER"])
-        new_name = f"{track_num:02d} - {tags['TITLE']}{filepath.suffix}"
+        new_name = f"{track_num:02d} - {_safe_filename(tags['TITLE'])}{filepath.suffix}"
         new_path = filepath.parent / new_name
         if new_path != filepath:
             filepath.rename(new_path)
