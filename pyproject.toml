@@ -1,0 +1,19 @@
+[project]
+name = "retagd"
+version = "0.1.0"
+description = "Batch music tagger, renamer and re-encoder python tool"
+readme = "README.md"
+authors = [
+    { name = "luridamerda", email = "luridamerda@users.noreply.github.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "mutagen>=1.48.1",
+]
+
+[project.scripts]
+retagd = "retagd:main"
+
+[build-system]
+requires = ["uv_build>=0.13.17,<0.14.0"]
+build-backend = "uv_build"

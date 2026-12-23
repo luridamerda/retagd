@@ -1,0 +1,210 @@
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import mutagen
+from mutagen.flac import FLAC, Picture
+from mutagen.oggopus import OggOpus
+from mutagen.mp3 import MP3
+from mutagen.mp4 import MP4
+
+from retagd.fetch import lookup
+
+
+ALLOWED_TAGS = frozenset({
+    "ARTIST", "ALBUM", "TITLE", "TRACKNUMBER", "TRACKTOTAL",
+    "DISCNUMBER", "DISCTOTAL",
+    "DATE", "GENRE", "LABEL", "ENCODED-BY", "COMMENT",
+})
+_CANONICAL = {k.upper(): k for k in ALLOWED_TAGS}
+
+_EASY_MAP = {
+    "ARTIST": "artist", "ALBUM": "album", "TITLE": "title",
+    "TRACKNUMBER": "tracknumber", "DATE": "date", "GENRE": "genre",
+}
+
+_MP4_MAP = {
+    "ARTIST": "\xa9ART", "ALBUM": "\xa9alb", "TITLE": "\xa9nam",
+    "DATE": "\xa9day", "GENRE": "\xa9gen", "COMMENT": "\xa9cmt",
+    "ENCODED-BY": "\xa9too",
+}
+
+COVER_NAMES = (
+    "cover.png", "cover.jpg", "cover.jpeg",
+    "album.png", "album.jpg", "album.jpeg",
+    "folder.png", "folder.jpg", "folder.jpeg",
+    "front.png", "front.jpg", "front.jpeg",
+)
+
+_TRACK_RE = re.compile(r"^(\d+)\s*[-–—.]\s*(.+)$")
+_DISC_RE = re.compile(r"^(?:cd|disc|disk)\s*(\d+)$", re.IGNORECASE)
+_ALBUM_DISC_SUFFIX = re.compile(r"\s*[\-–—]\s*(?:cd|disc|disk)\s*\d+\s*$", re.IGNORECASE)
+
+
+def _detect_disc(filepath: Path) -> tuple[str | None, Path]:
+    m = _DISC_RE.match(filepath.parent.name)
+    if m:
+        return m.group(1), filepath.parent.parent
+    return None, filepath.parent
+
+
+def _find_cover(directory: Path, album_dir: Path | None = None) -> bytes | None:
+    for d in (directory, album_dir) if album_dir and album_dir != directory else (directory,):
+        for name in COVER_NAMES:
+            p = d / name
+            if p.exists():
+                return p.read_bytes()
+    return None
+
+
+def _parse_filename(filepath: Path, album_dir: Path) -> tuple[str, str, str]:
+    stem = filepath.stem
+    m = _TRACK_RE.match(stem)
+    title = m.group(2).strip() if m else stem
+    album = album_dir.name
+    artist = album_dir.parent.name
+    return artist, title, album
+
+
+def _guess_mime(data: bytes) -> str:
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:2] == b"\xff\xd8":
+        return "image/jpeg"
+    return "image/png"
+
+
+def _read_existing_tags(audio) -> dict[str, str]:
+    existing = {}
+    if isinstance(audio, FLAC):
+        if audio.tags:
+            for k, v in audio.tags:
+                canon = _CANONICAL.get(k.upper())
+                if canon:
+                    existing[canon] = v[0] if isinstance(v, list) else v
+    elif isinstance(audio, (OggOpus,)):
+        if audio.tags:
+            for k, v in audio.tags:
+                canon = _CANONICAL.get(k.upper())
+                if canon:
+                    existing[canon] = v[0] if isinstance(v, list) else v
+    elif isinstance(audio, MP3):
+        easy = mutagen.File(audio.filename, easy=True)
+        if easy and easy.tags:
+            for ek, canon in _EASY_MAP.items():
+                val = easy.tags.get(canon)
+                if val:
+                    existing[ek] = val[0]
+    elif isinstance(audio, MP4):
+        if audio.tags:
+            for tag_key, mp4_key in _MP4_MAP.items():
+                val = audio.tags.get(mp4_key)
+                if val:
+                    existing[tag_key] = val[0]
+            trkn = audio.tags.get("trkn")
+            if trkn:
+                existing["TRACKNUMBER"] = str(trkn[0][0])
+                if trkn[0][1]:
+                    existing["TRACKTOTAL"] = str(trkn[0][1])
+            disk = audio.tags.get("disk")
+            if disk:
+                existing["DISCNUMBER"] = str(disk[0][0])
+                if disk[0][1]:
+                    existing["DISCTOTAL"] = str(disk[0][1])
+    return existing
+
+
+def _write_tags(audio, tags: dict[str, str]) -> None:
+    if isinstance(audio, (FLAC, OggOpus)):
+        audio.delete()
+        for key, value in tags.items():
+            audio[key] = value
+    elif isinstance(audio, MP3):
+        easy = mutagen.File(audio.filename, easy=True)
+        if easy is not None:
+            easy.delete()
+            for tag_key, easy_key in _EASY_MAP.items():
+                if tag_key in tags:
+                    easy[easy_key] = tags[tag_key]
+            easy.save()
+    elif isinstance(audio, MP4):
+        audio.delete()
+        for tag_key, mp4_key in _MP4_MAP.items():
+            if tag_key in tags:
+                audio.tags[mp4_key] = [tags[tag_key]]
+        if "TRACKNUMBER" in tags:
+            trkn = (int(tags["TRACKNUMBER"]), int(tags.get("TRACKTOTAL", 0)))
+            audio.tags["trkn"] = [trkn]
+        if "DISCNUMBER" in tags:
+            disk = (int(tags["DISCNUMBER"]), int(tags.get("DISCTOTAL", 0)))
+            audio.tags["disk"] = [disk]
+
+
+def _embed_cover(audio, cover: bytes) -> None:
+    mime = _guess_mime(cover)
+    if isinstance(audio, FLAC):
+        audio.clear_pictures()
+        pic = Picture()
+        pic.type = 3
+        pic.mime = mime
+        pic.data = cover
+        audio.add_picture(pic)
+    elif isinstance(audio, OggOpus):
+        import base64
+        pic = Picture()
+        pic.type = 3
+        pic.mime = mime
+        pic.data = cover
+        audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+
+
+def tag_file(
+    filepath: Path,
+    encoded_by: str,
+    comment: str = "",
+    *,
+    rename: bool = True,
+    fetch: bool = True,
+) -> Path:
+    audio = mutagen.File(filepath)
+    if audio is None:
+        raise ValueError(f"can't read {filepath.suffix} files")
+
+    disc_num, album_dir = _detect_disc(filepath)
+    existing = _read_existing_tags(audio)
+
+    if existing:
+        tags = dict(existing)
+    elif fetch:
+        artist, title, album = _parse_filename(filepath, album_dir)
+        tags = lookup(artist, title, album)
+    else:
+        tags = {}
+
+    if disc_num:
+        tags.setdefault("DISCNUMBER", disc_num)
+        if "ALBUM" in tags:
+            tags["ALBUM"] = _ALBUM_DISC_SUFFIX.sub("", tags["ALBUM"])
+
+    tags["ENCODED-BY"] = encoded_by
+    if comment:
+        tags["COMMENT"] = comment
+
+    _write_tags(audio, tags)
+
+    cover = _find_cover(filepath.parent, album_dir if disc_num else None)
+    if cover:
+        _embed_cover(audio, cover)
+
+    audio.save()
+
+    if rename and "TITLE" in tags and "TRACKNUMBER" in tags:
+        track_num = int(tags["TRACKNUMBER"])
+        new_name = f"{track_num:02d} - {tags['TITLE']}{filepath.suffix}"
+        new_path = filepath.parent / new_name
+        if new_path != filepath:
+            filepath.rename(new_path)
+        return new_path
+
+    return filepath
