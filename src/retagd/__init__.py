@@ -7,7 +7,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from retagd.config import load_config
-from retagd.tagger import tag_file, extract_cover
+from collections import defaultdict
+
+from retagd.tagger import tag_file, extract_cover, read_artist, _primary_artist
 from retagd.encode import reencode
 
 
@@ -56,6 +58,22 @@ def main() -> None:
         print("nothing to do, no audio files found", file=sys.stderr)
         sys.exit(1)
 
+    albums: dict[Path, list[Path]] = defaultdict(list)
+    for f in files:
+        albums[f.parent].append(f)
+
+    album_artists: dict[Path, str] = {}
+    for album_dir, album_files in albums.items():
+        primaries = set()
+        for f in album_files:
+            artist = read_artist(f)
+            if artist:
+                primaries.add(_primary_artist(artist))
+        if len(primaries) == 1:
+            album_artists[album_dir] = primaries.pop()
+        elif primaries:
+            album_artists[album_dir] = "Various Artists"
+
     def process(f: Path) -> tuple[Path, Path | None, str | None]:
         try:
             original = f
@@ -65,7 +83,8 @@ def main() -> None:
                 f = reencode(f, lossy_target)
                 if f != original and delete_originals:
                     original.unlink()
-            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch, source_cover=source_cover, fallback_cover=fallback_cover)
+            aa = album_artists.get(original.parent)
+            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch, source_cover=source_cover, fallback_cover=fallback_cover, album_artist=aa)
             return original, new, None
         except Exception as e:
             return f, None, str(e)

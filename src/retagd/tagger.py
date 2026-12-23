@@ -40,6 +40,19 @@ COVER_NAMES = (
 _TRACK_RE = re.compile(r"^(\d+)\s*[-\u2013\u2014.]\s*(.+)$")
 _DISC_RE = re.compile(r"^(?:cd|disc|disk)\s*(\d+)$", re.IGNORECASE)
 _ALBUM_DISC_SUFFIX = re.compile(r"\s*[\-\u2013\u2014]\s*(?:cd|disc|disk)\s*\d+\s*$", re.IGNORECASE)
+_ARTIST_SEP = re.compile(
+    r"\s+(?:feat\.?|ft\.?|featuring)\s+|\s+(?:with|w/)\s+|\s*;\s+|\s+&\s+|\s*,\s+",
+    re.IGNORECASE,
+)
+
+
+def _split_artists(artist: str) -> list[str]:
+    parts = [p.strip() for p in _ARTIST_SEP.split(artist) if p.strip()]
+    return parts or [artist]
+
+
+def _primary_artist(artist: str) -> str:
+    return _split_artists(artist)[0]
 
 
 def _split_number(val: str) -> tuple[str, str | None]:
@@ -161,20 +174,29 @@ def _write_tags(audio, tags: dict[str, str]) -> None:
     if isinstance(audio, (FLAC, OggOpus)):
         audio.delete()
         for key, value in tags.items():
-            audio[key] = value
+            if key == "ARTIST":
+                audio[key] = _split_artists(value)
+            else:
+                audio[key] = value
     elif isinstance(audio, MP3):
         easy = mutagen.File(audio.filename, easy=True)
         if easy is not None:
             easy.delete()
             for tag_key, easy_key in _EASY_MAP.items():
                 if tag_key in tags:
-                    easy[easy_key] = tags[tag_key]
+                    val = tags[tag_key]
+                    if tag_key == "ARTIST":
+                        val = "; ".join(_split_artists(val))
+                    easy[easy_key] = val
             easy.save()
     elif isinstance(audio, MP4):
         audio.delete()
         for tag_key, mp4_key in _MP4_MAP.items():
             if tag_key in tags:
-                audio.tags[mp4_key] = [tags[tag_key]]
+                val = tags[tag_key]
+                if tag_key == "ARTIST":
+                    val = "; ".join(_split_artists(val))
+                audio.tags[mp4_key] = [val]
         if "TRACKNUMBER" in tags:
             trkn = (int(tags["TRACKNUMBER"]), int(tags.get("TRACKTOTAL", 0)))
             audio.tags["trkn"] = [trkn]
@@ -199,6 +221,14 @@ def _embed_cover(audio, cover: bytes) -> None:
         pic.mime = mime
         pic.data = cover
         audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
+
+
+def read_artist(filepath: Path) -> str | None:
+    audio = mutagen.File(filepath)
+    if audio is None:
+        return None
+    tags = _read_existing_tags(audio)
+    return tags.get("ARTIST")
 
 
 def _safe_filename(name: str) -> str:
@@ -234,6 +264,7 @@ def tag_file(
     fetch: bool = True,
     source_cover: bytes | None = None,
     fallback_cover: bytes | None = None,
+    album_artist: str | None = None,
 ) -> Path | None:
     audio = mutagen.File(filepath)
     if audio is None:
@@ -258,8 +289,12 @@ def tag_file(
         if "ALBUM" in tags:
             tags["ALBUM"] = _ALBUM_DISC_SUFFIX.sub("", tags["ALBUM"])
 
-    if "ARTIST" in tags:
-        tags.setdefault("ALBUMARTIST", tags["ARTIST"])
+    if album_artist and "ARTIST" in tags:
+        existing_aa = existing.get("ALBUMARTIST", "")
+        if not existing_aa or existing_aa == existing.get("ARTIST", ""):
+            tags["ALBUMARTIST"] = album_artist
+        else:
+            tags["ALBUMARTIST"] = existing_aa
 
     tags["ENCODED-BY"] = encoded_by
     if comment:
