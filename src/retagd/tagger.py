@@ -13,21 +13,21 @@ from retagd.fetch import lookup
 
 
 ALLOWED_TAGS = frozenset({
-    "ARTIST", "ALBUM", "TITLE", "TRACKNUMBER", "TRACKTOTAL",
+    "ARTIST", "ALBUMARTIST", "ALBUM", "TITLE", "TRACKNUMBER", "TRACKTOTAL",
     "DISCNUMBER", "DISCTOTAL",
     "DATE", "GENRE", "LABEL", "ENCODED-BY", "COMMENT",
 })
 _CANONICAL = {k.upper(): k for k in ALLOWED_TAGS}
 
 _EASY_MAP = {
-    "ARTIST": "artist", "ALBUM": "album", "TITLE": "title",
-    "TRACKNUMBER": "tracknumber", "DATE": "date", "GENRE": "genre",
+    "ARTIST": "artist", "ALBUMARTIST": "albumartist", "ALBUM": "album",
+    "TITLE": "title", "TRACKNUMBER": "tracknumber", "DATE": "date", "GENRE": "genre",
 }
 
 _MP4_MAP = {
-    "ARTIST": "\xa9ART", "ALBUM": "\xa9alb", "TITLE": "\xa9nam",
-    "DATE": "\xa9day", "GENRE": "\xa9gen", "COMMENT": "\xa9cmt",
-    "ENCODED-BY": "\xa9too",
+    "ARTIST": "\xa9ART", "ALBUMARTIST": "aART", "ALBUM": "\xa9alb",
+    "TITLE": "\xa9nam", "DATE": "\xa9day", "GENRE": "\xa9gen",
+    "COMMENT": "\xa9cmt", "ENCODED-BY": "\xa9too",
 }
 
 COVER_NAMES = (
@@ -81,6 +81,32 @@ def _parse_filename(filepath: Path, album_dir: Path) -> tuple[str, str, str]:
     album = album_dir.name
     artist = album_dir.parent.name
     return artist, title, album
+
+
+def extract_cover(filepath: Path) -> bytes | None:
+    audio = mutagen.File(filepath)
+    if audio is None:
+        return None
+    if isinstance(audio, FLAC):
+        pics = audio.pictures
+        if pics:
+            return pics[0].data
+    elif isinstance(audio, OggOpus):
+        import base64
+        raw = audio.get("metadata_block_picture")
+        if raw:
+            pic = Picture(base64.b64decode(raw[0]))
+            return pic.data
+    elif isinstance(audio, MP3):
+        from mutagen.id3 import APIC
+        for tag in audio.tags.values() if audio.tags else ():
+            if isinstance(tag, APIC):
+                return tag.data
+    elif isinstance(audio, MP4):
+        covr = audio.tags.get("covr") if audio.tags else None
+        if covr:
+            return bytes(covr[0])
+    return None
 
 
 def _guess_mime(data: bytes) -> str:
@@ -204,6 +230,7 @@ def tag_file(
     *,
     rename: bool = True,
     fetch: bool = True,
+    source_cover: bytes | None = None,
 ) -> Path | None:
     audio = mutagen.File(filepath)
     if audio is None:
@@ -228,6 +255,9 @@ def tag_file(
         if "ALBUM" in tags:
             tags["ALBUM"] = _ALBUM_DISC_SUFFIX.sub("", tags["ALBUM"])
 
+    if "ARTIST" in tags:
+        tags.setdefault("ALBUMARTIST", tags["ARTIST"])
+
     tags["ENCODED-BY"] = encoded_by
     if comment:
         tags["COMMENT"] = comment
@@ -239,7 +269,7 @@ def tag_file(
 
     _write_tags(audio, tags)
 
-    cover = _find_cover(filepath.parent, album_dir if disc_num else None)
+    cover = _find_cover(filepath.parent, album_dir if disc_num else None) or source_cover
     if cover:
         _embed_cover(audio, cover)
 

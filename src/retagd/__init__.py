@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from retagd.config import load_config
-from retagd.tagger import tag_file
+from retagd.tagger import tag_file, extract_cover
 from retagd.encode import reencode
 
 
@@ -56,11 +56,13 @@ def main() -> None:
     def process(f: Path) -> tuple[Path, Path | None, str | None]:
         try:
             original = f
+            source_cover = None
             if do_reencode:
+                source_cover = extract_cover(f)
                 f = reencode(f, lossy_target)
                 if f != original and delete_originals:
                     original.unlink()
-            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch)
+            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch, source_cover=source_cover)
             return original, new, None
         except Exception as e:
             return f, None, str(e)
