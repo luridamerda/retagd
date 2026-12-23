@@ -119,5 +119,57 @@ def _search_deezer(artist: str, title: str, album: str) -> dict[str, str] | None
     return tags if tags.get("TITLE") else None
 
 
+def _download(url: str) -> bytes | None:
+    req = urllib.request.Request(url, headers={"User-Agent": _UA})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            return resp.read()
+    except Exception:
+        return None
+
+
+def _cover_deezer(artist: str, album: str) -> bytes | None:
+    q_parts = []
+    if artist:
+        q_parts.append(f'artist:"{artist}"')
+    if album:
+        q_parts.append(f'album:"{album}"')
+    if not q_parts:
+        return None
+    q = " ".join(q_parts)
+    url = f"https://api.deezer.com/search/album?q={urllib.parse.quote(q)}&limit=1"
+    data = _get_json(url)
+    if not data or not data.get("data"):
+        return None
+    cover_url = data["data"][0].get("cover_xl") or data["data"][0].get("cover_big")
+    if cover_url:
+        return _download(cover_url)
+    return None
+
+
+def _cover_caa(artist: str, album: str) -> bytes | None:
+    parts = []
+    if artist:
+        parts.append(f'artist:"{artist}"')
+    if album:
+        parts.append(f'release:"{album}"')
+    if not parts:
+        return None
+    query = " AND ".join(parts)
+    url = f"https://musicbrainz.org/ws/2/release?query={urllib.parse.quote(query)}&fmt=json&limit=1"
+    _mb_throttle()
+    data = _get_json(url)
+    if not data or not data.get("releases"):
+        return None
+    mbid = data["releases"][0].get("id")
+    if not mbid:
+        return None
+    return _download(f"https://coverartarchive.org/release/{mbid}/front")
+
+
+def fetch_cover(artist: str = "", album: str = "") -> bytes | None:
+    return _cover_deezer(artist, album) or _cover_caa(artist, album)
+
+
 def lookup(artist: str = "", title: str = "", album: str = "") -> dict[str, str]:
     return _search_musicbrainz(artist, title, album) or _search_deezer(artist, title, album) or {}

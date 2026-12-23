@@ -34,6 +34,7 @@ def main() -> None:
     p.add_argument("--no-rename", action="store_true", help="skip renaming")
     p.add_argument("--no-fetch", action="store_true", help="skip online tag lookup")
     p.add_argument("--no-reencode", action="store_true", help="skip re-encoding")
+    p.add_argument("--cover", type=Path, help="image to use as cover when no other is found")
     p.add_argument("--workers", type=int, default=os.cpu_count(), help="number of threads")
     args = p.parse_args()
 
@@ -47,6 +48,8 @@ def main() -> None:
     do_reencode = config.get("reencode", "false").lower() in ("true", "yes", "1") and not args.no_reencode
     lossy_target = config.get("lossy-target", "opus")
     delete_originals = config.get("delete-originals", "true").lower() in ("true", "yes", "1")
+
+    fallback_cover = args.cover.read_bytes() if args.cover else None
 
     files = _collect_files(args.paths)
     if not files:
@@ -62,7 +65,7 @@ def main() -> None:
                 f = reencode(f, lossy_target)
                 if f != original and delete_originals:
                     original.unlink()
-            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch, source_cover=source_cover)
+            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch, source_cover=source_cover, fallback_cover=fallback_cover)
             return original, new, None
         except Exception as e:
             return f, None, str(e)

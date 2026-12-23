@@ -9,7 +9,7 @@ from mutagen.oggopus import OggOpus
 from mutagen.mp3 import MP3
 from mutagen.mp4 import MP4
 
-from retagd.fetch import lookup
+from retagd.fetch import lookup, fetch_cover
 
 
 ALLOWED_TAGS = frozenset({
@@ -216,6 +216,8 @@ def _tags_match(existing: dict[str, str], encoded_by: str, comment: str) -> bool
         return False
     if comment and existing.get("COMMENT") != comment:
         return False
+    if "ARTIST" in existing and "ALBUMARTIST" not in existing:
+        return False
     tag_keys = {k for k in existing if k in ALLOWED_TAGS}
     expected = {k for k in existing} | {"ENCODED-BY"}
     if comment:
@@ -231,6 +233,7 @@ def tag_file(
     rename: bool = True,
     fetch: bool = True,
     source_cover: bytes | None = None,
+    fallback_cover: bytes | None = None,
 ) -> Path | None:
     audio = mutagen.File(filepath)
     if audio is None:
@@ -269,7 +272,10 @@ def tag_file(
 
     _write_tags(audio, tags)
 
-    cover = _find_cover(filepath.parent, album_dir if disc_num else None) or source_cover
+    cover = (_find_cover(filepath.parent, album_dir if disc_num else None)
+             or source_cover
+             or (fetch and fetch_cover(tags.get("ARTIST", ""), tags.get("ALBUM", "")))
+             or fallback_cover)
     if cover:
         _embed_cover(audio, cover)
 
