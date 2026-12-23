@@ -130,20 +130,29 @@ def _guess_mime(data: bytes) -> str:
     return "image/png"
 
 
+def _read_vorbis_tags(audio) -> dict[str, str]:
+    existing = {}
+    if not audio.tags:
+        return existing
+    artists = []
+    for k, v in audio.tags:
+        canon = _CANONICAL.get(k.upper())
+        if not canon:
+            continue
+        val = v[0] if isinstance(v, list) else v
+        if canon == "ARTIST":
+            artists.append(val)
+        else:
+            existing[canon] = val
+    if artists:
+        existing["ARTIST"] = " & ".join(artists)
+    return existing
+
+
 def _read_existing_tags(audio) -> dict[str, str]:
     existing = {}
-    if isinstance(audio, FLAC):
-        if audio.tags:
-            for k, v in audio.tags:
-                canon = _CANONICAL.get(k.upper())
-                if canon:
-                    existing[canon] = v[0] if isinstance(v, list) else v
-    elif isinstance(audio, (OggOpus,)):
-        if audio.tags:
-            for k, v in audio.tags:
-                canon = _CANONICAL.get(k.upper())
-                if canon:
-                    existing[canon] = v[0] if isinstance(v, list) else v
+    if isinstance(audio, (FLAC, OggOpus)):
+        return _read_vorbis_tags(audio)
     elif isinstance(audio, MP3):
         easy = mutagen.File(audio.filename, easy=True)
         if easy and easy.tags:
@@ -303,6 +312,8 @@ def tag_file(
     tags["ENCODED-BY"] = encoded_by
     if comment:
         tags["COMMENT"] = comment
+    else:
+        tags.pop("COMMENT", None)
 
     name_ok = not rename or _expected_name(tags, filepath.suffix) == filepath.name
     tags_ok = existing and _tags_match(existing, encoded_by, comment, album_artist)

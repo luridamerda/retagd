@@ -167,8 +167,23 @@ def _cover_caa(artist: str, album: str) -> bytes | None:
     return _download(f"https://coverartarchive.org/release/{mbid}/front")
 
 
+def _cover_itunes(artist: str, album: str) -> bytes | None:
+    terms = " ".join(filter(None, [artist, album]))
+    if not terms:
+        return None
+    url = f"https://itunes.apple.com/search?term={urllib.parse.quote(terms)}&entity=album&limit=1"
+    data = _get_json(url)
+    if not data or not data.get("results"):
+        return None
+    art_url = data["results"][0].get("artworkUrl100", "")
+    if art_url:
+        art_url = art_url.replace("100x100bb", "1200x1200bb")
+        return _download(art_url)
+    return None
+
+
 def fetch_cover(artist: str = "", album: str = "") -> bytes | None:
-    return _cover_deezer(artist, album) or _cover_caa(artist, album)
+    return _cover_deezer(artist, album) or _cover_itunes(artist, album) or _cover_caa(artist, album)
 
 
 def lookup(artist: str = "", title: str = "", album: str = "") -> dict[str, str]:
