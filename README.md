@@ -34,7 +34,7 @@ delete-originals = true
 | `comment`          | `https://github.com/luridamerda/retagd` | COMMENT tag value                                     |
 | `reencode`         | `false`                                 | Enables the re-encoding feature                       |
 | `lossy-target`     | `opus`                                  | Target for lossy re-encoding: `opus`, `aac`, or `mp3` |
-| `delete-originals` | `true`                                  | Remove source file after successful conversion        |
+| `delete-originals` | `true`                                  | Remove source file after successful conversion         |
 
 ## Usage
 
@@ -48,18 +48,18 @@ Some examples can be:
 
 ```sh
 retagd ~/Music/Artist/Album/ # Target an album
-retagd track.flac            # Target a track
-retagd ~/Music/              # 
+retagd track.flac             # Target a track
+retagd ~/Music/              # Target the whole library
 ```
 
 ### Flags
 
-| Flag            | Description                                         |
-|-----------------|-----------------------------------------------------|
+| Flag            | Description                                        |
+|-----------------|----------------------------------------------------|
 | `--no-rename`   | Don't rename files to `{track} - {title}.ext`       |
-| `--no-fetch`    | Don't look up missing tags from MusicBrainz/Deezer  |
+| `--no-fetch`    | Don't look up missing tags from MusicBrainz/Deezer |
 | `--no-reencode` | Don't re-encode even if `reencode = true` in config |
-| `--workers N`   | Thread count (default: number of CPUs)              |
+| `--workers N`   | Thread count (default: number of CPUs)             |
 
 ## Re-encoding
 
