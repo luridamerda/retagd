@@ -241,12 +241,16 @@ def _expected_name(tags: dict[str, str], suffix: str) -> str | None:
     return None
 
 
-def _tags_match(existing: dict[str, str], encoded_by: str, comment: str) -> bool:
+def _tags_match(existing: dict[str, str], encoded_by: str, comment: str, album_artist: str | None = None) -> bool:
     if existing.get("ENCODED-BY") != encoded_by:
         return False
     if comment and existing.get("COMMENT") != comment:
         return False
+    if not comment and "COMMENT" in existing:
+        return False
     if "ARTIST" in existing and "ALBUMARTIST" not in existing:
+        return False
+    if album_artist and existing.get("ALBUMARTIST") != album_artist:
         return False
     tag_keys = {k for k in existing if k in ALLOWED_TAGS}
     expected = {k for k in existing} | {"ENCODED-BY"}
@@ -301,7 +305,7 @@ def tag_file(
         tags["COMMENT"] = comment
 
     name_ok = not rename or _expected_name(tags, filepath.suffix) == filepath.name
-    tags_ok = existing and _tags_match(existing, encoded_by, comment)
+    tags_ok = existing and _tags_match(existing, encoded_by, comment, album_artist)
     if name_ok and tags_ok:
         return None
 

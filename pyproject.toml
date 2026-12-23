@@ -1,6 +1,6 @@
 [project]
 name = "retagd"
-version = "0.2.0"
+version = "0.2.1"
 description = "Batch music tagger, renamer and re-encoder python tool"
 readme = "README.md"
 authors = [
@@ -9,6 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "mutagen>=1.48.1",
+    "rich>=13.0",
 ]
 
 [project.scripts]
