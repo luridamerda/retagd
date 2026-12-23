@@ -71,5 +71,7 @@ def main() -> None:
             orig, new, err = fut.result()
             if err:
                 print(f"  failed {orig.name}: {err}", file=sys.stderr)
+            elif new is None:
+                print(f"  skip {orig.name}")
             else:
                 print(f"  done {new.name}")

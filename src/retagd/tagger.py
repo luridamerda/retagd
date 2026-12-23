@@ -37,9 +37,25 @@ COVER_NAMES = (
     "front.png", "front.jpg", "front.jpeg",
 )
 
-_TRACK_RE = re.compile(r"^(\d+)\s*[-–—.]\s*(.+)$")
+_TRACK_RE = re.compile(r"^(\d+)\s*[-\u2013\u2014.]\s*(.+)$")
 _DISC_RE = re.compile(r"^(?:cd|disc|disk)\s*(\d+)$", re.IGNORECASE)
-_ALBUM_DISC_SUFFIX = re.compile(r"\s*[\-–—]\s*(?:cd|disc|disk)\s*\d+\s*$", re.IGNORECASE)
+_ALBUM_DISC_SUFFIX = re.compile(r"\s*[\-\u2013\u2014]\s*(?:cd|disc|disk)\s*\d+\s*$", re.IGNORECASE)
+
+
+def _split_number(val: str) -> tuple[str, str | None]:
+    if "/" in val:
+        num, total = val.split("/", 1)
+        return num.strip(), total.strip()
+    return val.strip(), None
+
+
+def _normalize_numbers(tags: dict[str, str]) -> None:
+    for num_key, total_key in (("TRACKNUMBER", "TRACKTOTAL"), ("DISCNUMBER", "DISCTOTAL")):
+        if num_key in tags:
+            num, total = _split_number(tags[num_key])
+            tags[num_key] = num
+            if total and total_key not in tags:
+                tags[total_key] = total
 
 
 def _detect_disc(filepath: Path) -> tuple[str | None, Path]:
@@ -159,6 +175,24 @@ def _embed_cover(audio, cover: bytes) -> None:
         audio["metadata_block_picture"] = [base64.b64encode(pic.write()).decode("ascii")]
 
 
+def _expected_name(tags: dict[str, str], suffix: str) -> str | None:
+    if "TITLE" in tags and "TRACKNUMBER" in tags:
+        return f"{int(tags['TRACKNUMBER']):02d} - {tags['TITLE']}{suffix}"
+    return None
+
+
+def _tags_match(existing: dict[str, str], encoded_by: str, comment: str) -> bool:
+    if existing.get("ENCODED-BY") != encoded_by:
+        return False
+    if comment and existing.get("COMMENT") != comment:
+        return False
+    tag_keys = {k for k in existing if k in ALLOWED_TAGS}
+    expected = {k for k in existing} | {"ENCODED-BY"}
+    if comment:
+        expected.add("COMMENT")
+    return tag_keys == expected
+
+
 def tag_file(
     filepath: Path,
     encoded_by: str,
@@ -166,13 +200,14 @@ def tag_file(
     *,
     rename: bool = True,
     fetch: bool = True,
-) -> Path:
+) -> Path | None:
     audio = mutagen.File(filepath)
     if audio is None:
         raise ValueError(f"can't read {filepath.suffix} files")
 
     disc_num, album_dir = _detect_disc(filepath)
     existing = _read_existing_tags(audio)
+    _normalize_numbers(existing)
 
     if existing:
         tags = dict(existing)
@@ -182,6 +217,8 @@ def tag_file(
     else:
         tags = {}
 
+    _normalize_numbers(tags)
+
     if disc_num:
         tags.setdefault("DISCNUMBER", disc_num)
         if "ALBUM" in tags:
@@ -190,6 +227,11 @@ def tag_file(
     tags["ENCODED-BY"] = encoded_by
     if comment:
         tags["COMMENT"] = comment
+
+    name_ok = not rename or _expected_name(tags, filepath.suffix) == filepath.name
+    tags_ok = existing and _tags_match(existing, encoded_by, comment)
+    if name_ok and tags_ok:
+        return None
 
     _write_tags(audio, tags)
 
