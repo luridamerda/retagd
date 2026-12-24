@@ -13,7 +13,7 @@ def _strip_quotes(val: str) -> str:
 def load_config() -> dict:
     rc = Path.home() / ".retagdrc"
     if rc.exists():
-        cp = ConfigParser()
+        cp = ConfigParser(interpolation=None)
         cp.read(rc)
         return {k: _strip_quotes(v) for k, v in cp.defaults().items()}
     return {}

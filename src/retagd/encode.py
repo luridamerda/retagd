@@ -4,76 +4,51 @@ import json
 import subprocess
 from pathlib import Path
 
-
-LOSSLESS_CODECS = frozenset({"alac", "ape", "wavpack", "wav", "pcm_s16le", "pcm_s24le", "pcm_s32le", "tta", "dsd_lsbf", "dsd_msbf"})
-LOSSY_CODECS = frozenset({"mp3", "aac", "vorbis", "opus"})
-
-_TARGET_MAP = {
-    "opus": ("libopus", ".opus"),
-    "aac": ("aac", ".m4a"),
-    "mp3": ("libmp3lame", ".mp3"),
-}
-
-_CODEC_TO_TARGET = {
-    "mp3": "mp3",
-    "aac": "aac",
-    "vorbis": "opus",
-    "opus": "opus",
-}
+LOSSLESS = {"alac", "ape", "wavpack", "tta", "dsd_lsbf", "dsd_msbf"}
+_TARGETS = {"opus": ("libopus", ".opus"), "aac": ("aac", ".m4a"), "mp3": ("libmp3lame", ".mp3")}
 
 
-def _probe(filepath: Path) -> dict | None:
-    try:
-        r = subprocess.run(
-            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_streams", "-select_streams", "a:0", str(filepath)],
-            capture_output=True, text=True, timeout=30,
-        )
-        data = json.loads(r.stdout)
-        streams = data.get("streams", [])
-        return streams[0] if streams else None
-    except Exception:
+def _run(*args: str, timeout: int = 900) -> str:
+    result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise ValueError(f"{args[0]}: {result.stderr.strip()[-200:] or 'failed'}")
+    return result.stdout
+
+
+def audio_md5(path: Path) -> str:
+    """Hash of the audio stream alone, so it doesn't change when tags do."""
+    return _run("ffmpeg", "-v", "error", "-i", f"file:{path}", "-map", "0:a:0", "-c", "copy", "-f", "md5", "-").strip()
+
+
+def conversion(path: Path, lossy: str) -> tuple[str, list[str]] | None:
+    """(new suffix, ffmpeg options), or None when the file is fine as it is."""
+    if path.suffix.lower() == ".flac":
         return None
+    info = json.loads(_run("ffprobe", "-v", "error", "-print_format", "json", "-show_streams", "-show_format",
+                           "-select_streams", "a:0", f"file:{path}", timeout=60))
+    if not info.get("streams"):
+        raise ValueError("no audio stream")
+    stream = info["streams"][0]
+    codec = stream.get("codec_name", "")
+    if codec in LOSSLESS or codec.startswith("pcm_"):
+        return ".flac", ["-c:a", "flac"]
+    if codec not in ("mp3", "aac", "vorbis", "opus") or codec == lossy:
+        return None
+    encoder, suffix = _TARGETS[lossy]
+    rate = int(stream.get("bit_rate") or info["format"].get("bit_rate") or 192000)
+    limit = {"opus": 510000, "aac": 512000, "mp3": 320000}[lossy]
+    return suffix, ["-c:a", encoder, "-b:a", str(min(max(rate, 64000), limit))]
 
 
-def reencode(filepath: Path, lossy_target: str = "opus") -> Path:
-    info = _probe(filepath)
-    if not info:
-        return filepath
-
-    codec = info.get("codec_name", "")
-    bitrate = int(info.get("bit_rate", 0) or 0)
-
-    if codec == "flac":
-        return filepath
-
-    if codec in LOSSLESS_CODECS:
-        return _to_flac(filepath)
-
-    if codec in LOSSY_CODECS:
-        source_target = _CODEC_TO_TARGET.get(codec, "")
-        if source_target == lossy_target:
-            return filepath
-        return _to_lossy(filepath, lossy_target, bitrate)
-
-    return filepath
+def convert(source: Path, target: Path, options: list[str]) -> None:
+    _run("ffmpeg", "-y", "-v", "error", "-i", f"file:{source}", "-map", "0:a:0", "-map_metadata", "-1", *options, f"file:{target}")
 
 
-def _to_flac(filepath: Path) -> Path:
-    out = filepath.with_suffix(".flac")
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(filepath), "-c:a", "flac", "-loglevel", "error", str(out)],
-        check=True, timeout=600,
-    )
-    return out
-
-
-def _to_lossy(filepath: Path, target: str, bitrate: int) -> Path:
-    encoder, ext = _TARGET_MAP[target]
-    out = filepath.with_suffix(ext)
-    bitrate = max(bitrate, 64000)
-    cmd = ["ffmpeg", "-y", "-i", str(filepath), "-c:a", encoder, "-b:a", str(bitrate), "-loglevel", "error"]
-    if target == "opus":
-        cmd += ["-vbr", "on"]
-    cmd.append(str(out))
-    subprocess.run(cmd, check=True, timeout=600)
-    return out
+def png(image: bytes) -> bytes:
+    if image.startswith(b"\x89PNG"):
+        return image
+    result = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-frames:v", "1", "-c:v", "png", "-f", "image2pipe", "pipe:1"],
+                            input=image, capture_output=True, timeout=60)
+    if result.returncode or not result.stdout.startswith(b"\x89PNG"):
+        raise ValueError("the cover can't be converted to png")
+    return result.stdout

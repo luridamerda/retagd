@@ -3,127 +3,191 @@ from __future__ import annotations
 import argparse
 import os
 import sys
-from collections import defaultdict
+import threading
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, BarColumn, TextColumn, MofNCompleteColumn, TimeRemainingColumn
+from rich.markup import escape
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn, TimeRemainingColumn
 
+from retagd import fetch
+from retagd.archive import DEFAULT, Archive
 from retagd.config import load_config
-from retagd.tagger import tag_file, extract_cover, read_artist, _primary_artist
-from retagd.encode import reencode
+from retagd.plan import Options, Track, apply, collect, extract_cover, folders_without_cover, group, plan_album, scan, undo
+
+_COMMENT = "https://github.com/luridamerda/retagd"
+console = Console(highlight=False)
 
 
-EXTENSIONS = frozenset({".flac", ".mp3", ".ogg", ".opus", ".m4a", ".wav", ".ape", ".wv"})
-
-_DEFAULT_COMMENT = "https://github.com/luridamerda/retagd"
-
-console = Console()
+def _yes(value: str) -> bool:
+    return value.strip().lower() in ("true", "yes", "1", "on")
 
 
-def _collect_files(paths: list[Path]) -> list[Path]:
-    files = []
-    for p in paths:
-        if p.is_file() and p.suffix.lower() in EXTENSIONS:
-            files.append(p)
-        elif p.is_dir():
-            for f in sorted(p.rglob("*")):
-                if f.is_file() and f.suffix.lower() in EXTENSIONS:
-                    files.append(f)
-    return files
+def _progress() -> Progress:
+    return Progress(TextColumn("[bold]{task.description}"), BarColumn(), MofNCompleteColumn(), TimeRemainingColumn(), console=console)
+
+
+def _parallel(title: str, items: list, work, workers: int) -> tuple[list, list[tuple]]:
+    done, errors = [], []
+    with _progress() as bar, ThreadPoolExecutor(workers) as pool:
+        task = bar.add_task(title, total=len(items))
+        jobs = {pool.submit(work, item): item for item in items}
+        for job in as_completed(jobs):
+            try:
+                done.append(job.result())
+            except Exception as e:
+                errors.append((jobs[job], e))
+            bar.advance(task)
+    return done, errors
+
+
+def _show(values: list[str] | None) -> str:
+    return escape(", ".join(values)) if values else "[dim]none[/]"
+
+
+def _where(track: Track, library: Path | None) -> str:
+    folder = track.path.parent
+    return str(folder.relative_to(library) if library and folder.is_relative_to(library) else folder)
+
+
+def _report(tracks: list[Track], library: Path | None) -> None:
+    folder = None
+    for track in (t for t in tracks if t.changed):
+        if track.path.parent != folder:
+            folder = track.path.parent
+            console.print(f"\n[bold]{escape(_where(track, library))}[/]")
+        console.print(f"  {escape(track.path.name)}")
+        if track.name != track.path.name:
+            console.print(f"    name: [green]{escape(track.name)}[/]")
+        for name in dict.fromkeys([*track.target, *track.current]):
+            old, new = track.current.get(name), track.target.get(name)
+            if old != new:
+                console.print(f"    {name.lower()}: [red]{_show(old)}[/] -> [green]{_show(new)}[/]")
+        if track.removed:
+            console.print(f"    other tags: [red]{_show(track.removed)}[/] -> removed")
+        if track.new_cover != track.cover or track.cover_url:
+            console.print("    cover: [green]new[/]")
+        if track.conversion:
+            console.print(f"    convert to [green]{track.conversion[0][1:]}[/]")
+
+
+def _doubts(tracks: list[Track]) -> list[Track]:
+    return [t for t in tracks if t.choice and t.choice.proposal]
+
+
+def _review(tracks: list[Track], archive: Archive, library: Path | None) -> None:
+    doubts = _doubts(tracks)
+    console.print(f"{len(doubts)} to check. [bold]a[/] accept, [bold]k[/] keep, [bold]s[/] skip, [bold]q[/] quit, "
+                  "or type the artists separated by ;")
+    for n, track in enumerate(doubts, 1):
+        console.print(f"\n[dim]{n}/{len(doubts)}[/] [bold]{escape(_where(track, library))}[/] / {escape(track.path.name)}")
+        console.print(f"  now:      {_show(track.choice.artists)}\n  proposed: [green]{_show(track.choice.proposal)}[/]")
+        console.print(f"  [dim]{escape(track.choice.reason)}[/]")
+        try:
+            answer = input("  > ").strip()
+        except EOFError:
+            return
+        if answer == "q":
+            return
+        if answer in ("", "s"):
+            continue
+        chosen = {"a": track.choice.proposal, "k": track.choice.artists}.get(answer) or [x.strip() for x in answer.split(";") if x.strip()]
+        archive.update(track.id, artists=chosen)
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(prog="retagd", description="tag, rename and re-encode audio files")
-    p.add_argument("paths", nargs="+", type=Path, help="files or directories to process")
-    p.add_argument("--no-rename", action="store_true", help="skip renaming")
-    p.add_argument("--no-fetch", action="store_true", help="skip online tag lookup")
-    p.add_argument("--no-reencode", action="store_true", help="skip re-encoding")
-    p.add_argument("--cover", type=Path, help="image to use as cover when no other is found")
-    p.add_argument("--workers", type=int, default=os.cpu_count(), help="number of threads")
+    p = argparse.ArgumentParser(prog="retagd", description="tag, rename and re-encode audio files. shows the changes, writes only with --apply")
+    p.add_argument("paths", nargs="+", type=Path, help="files or directories")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--apply", action="store_true", help="write the changes")
+    mode.add_argument("--review", action="store_true", help="decide the artists retagd is not sure about")
+    mode.add_argument("--undo", action="store_true", help="put back the tags and names from before retagd")
+    p.add_argument("--library", type=Path, help="root of the library, laid out as artist/album/songs")
+    p.add_argument("--no-rename", action="store_true", help="don't rename files")
+    p.add_argument("--no-fetch", action="store_true", help="don't look anything up online")
+    p.add_argument("--no-reencode", action="store_true", help="don't re-encode")
+    p.add_argument("--cover", type=Path, help="image to use when no other cover is found")
+    p.add_argument("--archive", type=Path, default=DEFAULT, help="where the original tags are kept")
+    p.add_argument("--workers", type=int, default=min(4, os.cpu_count() or 1), help="number of threads")
     args = p.parse_args()
 
     config = load_config()
-    encoded_by = config.get("encoded-by")
-    if not encoded_by:
-        console.print("[red]encoded-by is not set, add it to ~/.retagdrc[/]")
-        sys.exit(1)
+    library = args.library or (Path(config["library"]) if config.get("library") else None)
+    library = library.expanduser().absolute() if library else None
+    options = Options(
+        encoded_by=config.get("encoded-by", ""), comment=config.get("comment", _COMMENT), library=library,
+        rename=not args.no_rename, online=not args.no_fetch,
+        reencode=_yes(config.get("reencode", "false")) and not args.no_reencode, lossy=config.get("lossy-target", "opus"),
+        delete_originals=_yes(config.get("delete-originals", "true")), cover=args.cover.read_bytes() if args.cover else None,
+        keep_others=config.get("other-tags", "remove") != "remove", extract_cover=_yes(config.get("extract-cover", "true")))
+    if not options.encoded_by:
+        sys.exit("encoded-by is not set, add it to ~/.retagdrc")
+    if options.lossy not in ("opus", "aac", "mp3"):
+        sys.exit("lossy-target must be opus, aac or mp3")
+    if config.get("other-tags", "remove") not in ("keep", "remove"):
+        sys.exit("other-tags must be keep or remove")
+    fetch.spotify.id, fetch.spotify.secret = config.get("spotify-client-id", ""), config.get("spotify-client-secret", "")
+    if library and not library.is_dir():
+        sys.exit(f"library {library} is not a directory")
 
-    comment = config.get("comment", _DEFAULT_COMMENT)
-    do_reencode = config.get("reencode", "false").lower() in ("true", "yes", "1") and not args.no_reencode
-    lossy_target = config.get("lossy-target", "opus")
-    delete_originals = config.get("delete-originals", "true").lower() in ("true", "yes", "1")
-
-    fallback_cover = args.cover.read_bytes() if args.cover else None
-
-    with console.status("scanning files..."):
-        files = _collect_files(args.paths)
+    files = collect(args.paths)
     if not files:
-        console.print("[yellow]nothing to do, no audio files found[/]")
-        sys.exit(1)
+        sys.exit("nothing to do, no audio files found")
+    archive, lock = Archive(args.archive.expanduser()), threading.Lock()
 
-    albums: dict[Path, list[Path]] = defaultdict(list)
-    for f in files:
-        albums[f.parent].append(f)
+    if args.undo:
+        done, errors = _parallel("restoring", files, lambda f: undo(f, archive, lock), args.workers)
+        for path, error in errors:
+            console.print(f"[red]failed[/] {escape(str(path))}: {escape(str(error))}")
+        console.print(f"{sum(done)} restored, {len(done) - sum(done)} never touched, {len(errors)} failed")
+        sys.exit(bool(errors))
 
-    with console.status(f"detecting album artists across {len(albums)} albums..."):
-        album_artists: dict[Path, str] = {}
-        for album_dir, album_files in albums.items():
-            primaries = set()
-            for f in album_files:
-                artist = read_artist(f)
-                if artist:
-                    primaries.add(_primary_artist(artist))
-            if len(primaries) == 1:
-                album_artists[album_dir] = primaries.pop()
-            elif primaries:
-                album_artists[album_dir] = "Various Artists"
+    if not library:
+        console.print("[yellow]library is not set, so album artists come from the tags and not from the folders[/]")
+    tracks, errors = _parallel("reading", files, lambda f: scan(f, archive, lock, options), args.workers)
+    tracks.sort(key=lambda t: t.path)
+    notes: set[str] = set()
+    with _progress() as bar:
+        for album in bar.track(group(tracks), description="looking up"):
+            plan_album(album, archive, options, notes)
 
-    errors: list[str] = []
+    goals = Counter(t.path.with_name(t.name) for t in tracks)
+    clash = [t for t in tracks if goals[t.path.with_name(t.name)] > 1]
+    for track in clash:
+        errors.append((track.path, ValueError(f"more than one file would be called {track.name}")))
+    todo = [t for t in tracks if t.changed and t not in clash]
 
-    def process(f: Path) -> tuple[Path, Path | None, str | None]:
-        try:
-            original = f
-            source_cover = None
-            if do_reencode:
-                source_cover = extract_cover(f)
-                f = reencode(f, lossy_target)
-                if f != original and delete_originals:
-                    original.unlink()
-            aa = album_artists.get(original.parent)
-            new = tag_file(f, encoded_by, comment, rename=not args.no_rename, fetch=not args.no_fetch, source_cover=source_cover, fallback_cover=fallback_cover, album_artist=aa)
-            return original, new, None
-        except Exception as e:
-            return f, None, str(e)
+    if args.review:
+        _review(tracks, archive, library)
+        return
+    bare = folders_without_cover(tracks) if options.extract_cover else {}
+    saved = 0
+    if args.apply:
+        done, failed = _parallel("writing", todo, lambda t: apply(t, archive, lock, options), args.workers)
+        errors += [(track.path, error) for track, error in failed]
+        for folder, inside in bare.items():
+            try:
+                saved += extract_cover(folder, inside)
+            except Exception as e:
+                errors.append((folder / "cover.png", e))
+    else:
+        _report([t for t in tracks if t not in clash], library)
+        for folder in bare:
+            console.print(f"\n[bold]{escape(str(folder))}[/]\n  save the cover as [green]cover.png[/]")
 
-    done = skip = fail = 0
-    with Progress(
-        SpinnerColumn(),
-        TextColumn("[bold]{task.description}"),
-        BarColumn(),
-        MofNCompleteColumn(),
-        TimeRemainingColumn(),
-        TextColumn("[green]{task.fields[done]}[/] done [dim]{task.fields[skip]}[/] skip [red]{task.fields[fail]}[/] fail"),
-        console=console,
-    ) as progress:
-        task = progress.add_task("tagging", total=len(files), done=0, skip=0, fail=0)
-        with ThreadPoolExecutor(max_workers=args.workers) as pool:
-            futures = {pool.submit(process, f): f for f in files}
-            for fut in as_completed(futures):
-                orig, new, err = fut.result()
-                if err:
-                    fail += 1
-                    errors.append(f"{orig.name}: {err}")
-                elif new is None:
-                    skip += 1
-                else:
-                    done += 1
-                progress.update(task, advance=1, done=done, skip=skip, fail=fail)
-
-    if errors:
-        console.print(f"\n[red]{fail} failed:[/]")
-        for e in errors:
-            console.print(f"  {e}")
-
-    console.print(f"\n[bold]finished:[/] [green]{done} tagged[/], [dim]{skip} skipped[/], [red]{fail} failed[/]")
+    for path, error in errors:
+        console.print(f"[red]failed[/] {escape(str(path))}: {escape(str(error))}")
+    for note in sorted(notes):
+        console.print(f"[yellow]{escape(note)}[/]")
+    doubts = len(_doubts(tracks))
+    if doubts:
+        console.print(f"[yellow]{doubts} files have uncertain artists, decide with --review[/]")
+    verb = f"{len(done)} written" if args.apply else f"{len(todo)} to change, nothing written"
+    console.print(f"[bold]{verb}[/], {len(tracks) - len(todo) - len(clash)} already fine, {len(errors)} failed")
+    if bare:
+        console.print(f"{saved} covers saved as cover.png" if args.apply else f"{len(bare)} covers to save as cover.png")
+    if (todo or bare) and not args.apply:
+        console.print("run again with --apply to write")
+    sys.exit(bool(errors))
