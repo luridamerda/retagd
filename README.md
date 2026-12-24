@@ -70,7 +70,7 @@ Paths can be a track, an album or the whole library. Files that are already fine
 ## How it works
 
 - **Album artist** is never changed when the file has one. A missing one is taken from the rest of the album, or else from the artist folder.
-- **Artists** come from MusicBrainz, then Spotify if configured, then Deezer, then the file. Online results need the same album, title and length, and can only add artists: when they would drop or replace one, the file keeps its own and shows up in `--review`.
+- **Artists** come from MusicBrainz, then Spotify if configured, then Deezer, then the file. Online results need the same album, title and length, and can only add artists: when they would drop or replace one, the file keeps its own and shows up in `--review`. The same goes for a source that credits the same artists on every track.
 - **Title, album, date, genre, label, track and disc numbers** come from the file, online data only fills the missing ones. Any other tag is removed, unless `other-tags = keep`.
 - **Cover** is the one in the file, also after a conversion. If there is none it comes from the folder, or else from the web.
 - **Original tags** are saved in `~/.local/share/retagd/archive.db` before the first change, and every run starts from them. Tags edited with other programs are picked up and win.

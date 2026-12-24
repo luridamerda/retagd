@@ -44,19 +44,25 @@ class Choice:
     reason: str = ""
 
 
-def choose(base: list[str], known: str, title: str, trusted: bool, credited: dict[str, list[str]], deezer: list[str]) -> Choice:
-    """Online artists may add to the original ones. Anything that would drop or replace one is left to the user."""
+def choose(base: list[str], known: str, title: str, trusted: bool, credited: dict[str, list[str]], deezer: list[str],
+           repeated: frozenset[str] = frozenset()) -> Choice:
+    """Online artists may add to the original ones. Anything that would drop or replace one is left to the user.
+    `repeated` are the services that credit the same artists on every track, which says little about a single one."""
     mine = split(base, known)
 
     def spelled(names):
         return list(dict.fromkeys(next((m for m in [*mine, known] if m and same(m, n)), n) for n in names))
 
     if not base:
-        found = next((names for names in credited.values() if names), deezer)
+        found = next((names for source, names in credited.items() if names and source not in repeated), deezer)
         return Choice(spelled(found) or [n for n in [known] if n])
-    for names in credited.values():
+    unsure = None
+    for source, names in credited.items():
         if names and covers(names, base, known):
-            return Choice(spelled(names))
+            full = spelled(names)
+            if source not in repeated or all(n in mine for n in full):
+                return Choice(full)
+            unsure = unsure or Choice(mine, full, f"{source} lists the same artists on every track of the album")
     if deezer and covers(deezer, base, known):
         full = spelled(deezer)
         safe = [n for n in full if n in mine or same(n, known) or norm(n) in norm(title) or covers([n], base, known)]
@@ -64,6 +70,8 @@ def choose(base: list[str], known: str, title: str, trusted: bool, credited: dic
             return Choice(full)
         return Choice(safe, full, "only Deezer lists the extra names, they may be producers")
 
+    if unsure:
+        return unsure
     missing = bool(known) and not any(same(known, m) for m in mine)
     for source, names in {**credited, "Deezer": deezer}.items():
         if names and any(not any(same(n, m) for m in mine) for n in names):

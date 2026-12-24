@@ -180,6 +180,20 @@ def test_online_fills_only_what_is_missing(lib):
     assert got["ARTIST"] == ["Brutalismus 3000", "Underworld"] and got["DATE"] == ["2024"] and got["LABEL"] == ["Columbia"]
 
 
+def test_album_credit_repeated_on_every_track_is_not_trusted(lib):
+    everyone = ["Neffa", "Deda", "Al Castellana"]
+    lib.mb["107"] = album(*((t, everyone) for t in ("Uno", "Due", "Tre")))
+    lib.dz["107"] = album(("Due", []))
+    lib.dz_artists[1] = ["Neffa", "DJ Lugi"]
+    a = lib.add("Neffa/107/01 - Uno.flac", "Neffa")
+    b = lib.add("Neffa/107/02 - Due.flac", "DJ Lugi")
+    c = lib.add("Neffa/107/03 - Tre.flac", "Neffa & Al Castellana & Deda")
+    code, out = lib.run("--apply")
+    assert "1 files have uncertain artists" in out
+    assert [lib.read(x)["ARTIST"] for x in (a, b)] == [["Neffa"], ["Neffa", "DJ Lugi"]]
+    assert sorted(lib.read(c)["ARTIST"]) == sorted(everyone)
+
+
 def test_untagged_file(lib):
     f = lib.add("Nitro/Danger/03 - Zero.wav", "")
     lib.config["reencode"] = "true"

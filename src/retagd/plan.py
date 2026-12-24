@@ -226,6 +226,11 @@ def group(tracks: list[Track]) -> list[list[Track]]:
     return list(albums.values())
 
 
+def _same_credit(tracks: list[dict]) -> bool:
+    credits = {tuple(t.get("artists") or ()) for t in tracks}
+    return len(tracks) >= 3 and len(credits) == 1 and len(next(iter(credits))) > 1
+
+
 def plan_album(tracks: list[Track], archive: Archive, options: Options, notes: set[str]) -> None:
     for track in tracks:
         _untagged(track)
@@ -239,6 +244,7 @@ def plan_album(tracks: list[Track], archive: Archive, options: Options, notes: s
     various = fetch.norm(known) == "variousartists"
     if options.online and known and album:
         found, failed = lookup(known, album, len(collect([tracks[0].album_dir])), archive, notes)
+    repeated = frozenset(name for name, data in found.items() if data and _same_credit(data["tracks"]))
     covers: dict[Path, bytes | None] = {}
     web_cover = None
 
@@ -257,7 +263,7 @@ def plan_album(tracks: list[Track], archive: Archive, options: Options, notes: s
                 more, track.pending = [], True
             main = "" if various else artist if "ARTIST" in base or not album_artist else album_artist[0]
             track.choice = choose(base.get("ARTIST", []), main, title, track.trusted,
-                                  {name: hit["artists"] for name, hit in hits.items() if hit and name != "Deezer"}, more)
+                                  {name: hit["artists"] for name, hit in hits.items() if hit and name != "Deezer"}, more, repeated)
 
         target = dict(base)
         target["ARTIST"] = [a for a in track.choice.artists if a]
